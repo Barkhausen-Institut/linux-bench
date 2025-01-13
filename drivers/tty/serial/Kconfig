@@ -950,7 +950,7 @@ config SERIAL_OMAP_CONSOLE
 
 config SERIAL_SIFIVE
 	tristate "SiFive UART support"
-	depends on OF
+	depends on OF && RISCV_SBI_V01
 	default ARCH_SIFIVE || ARCH_CANAAN
 	select SERIAL_CORE
 	help

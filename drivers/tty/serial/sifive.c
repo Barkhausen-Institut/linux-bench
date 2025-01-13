@@ -45,7 +45,9 @@
 #include <linux/tty_flip.h>
 #include <asm/sbi.h>
 
-#define SBI_PRINT                           1
+#ifdef CONFIG_RISCV_SBI
+#   define SBI_PRINT                           1
+#endif
 
 /*
  * Register offsets
