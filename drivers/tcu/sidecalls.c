@@ -19,6 +19,7 @@ typedef enum {
     Sidecall_DERIVE_QUOTA = 0x8,
     Sidecall_GET_QUOTA = 0x9,
     Sidecall_SET_QUOTA = 0xA,
+    Sidecall_SHUTDOWN = 0xD,
 } Sidecalls;
 
 typedef enum {
@@ -251,9 +252,14 @@ static void sidecalls_translate(struct tcu_device *tcu, const SideCallTranslate 
     res->val1 = phys_to_glob(tcu, physaddr);
 }
 
+static void sidecalls_shutdown(struct tcu_device *tcu) {
+    tculog(LOG_SCALLS, tcu->dev, "sidecalls: SHUTDOWN\n");
+}
+
 static void sidecalls_handle_single(struct tcu_device *tcu, const DefaultRequest *req) {
     size_t offset;
     Error e;
+    bool shutdown = false;
     Response res = (Response){
         .error = 0,
         .val1 = 0,
@@ -271,6 +277,7 @@ static void sidecalls_handle_single(struct tcu_device *tcu, const DefaultRequest
             break;
         case Sidecall_MAP: sidecalls_map(tcu, (SideCallMap *)req, &res); break;
         case Sidecall_TRANSLATE: sidecalls_translate(tcu, (SideCallTranslate *)req, &res); break;
+        case Sidecall_SHUTDOWN: sidecalls_shutdown(tcu); shutdown = true; break;
         default: tculog(LOG_ERR, tcu->dev, "Ignoring side call %llu\n", req->opcode); break;
     }
 
@@ -279,6 +286,12 @@ static void sidecalls_handle_single(struct tcu_device *tcu, const DefaultRequest
     if(e) {
         tculog(LOG_ERR, tcu->dev, "wait_for_get_quota: send_response failed: %s\n",
                error_to_str(e));
+    }
+
+    // if we should shut down, just stay here
+    if(shutdown) {
+        while(1)
+            asm volatile ("wfi");
     }
 }
 
