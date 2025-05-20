@@ -7,10 +7,12 @@ typedef enum {
     ExtReg_TILE_DESC = 0x1,
     /// For external commands
     ExtReg_CMD = 0x2,
+    /// Extra argument for external commands
+    ExtReg_ARG1 = 0x3,
     /// The global address of the EP region
-    ExtReg_EPS_ADDR = 0x3,
+    ExtReg_EPS_ADDR = 0x4,
     /// The size of the EP region in bytes
-    ExtReg_EPS_SIZE = 0x4,
+    ExtReg_EPS_SIZE = 0x5,
 } ExtReg;
 
 typedef enum {
@@ -138,8 +140,10 @@ static inline Error tcu_get_priv_error(struct tcu_device *tcu) {
     }
 }
 
-static inline Reg tcu_build_cmd(EpId ep, CmdOpCode cmd, Reg arg) {
-    return (arg << 25) | ((Reg)ep << 4) | cmd;
+static inline Reg tcu_build_cmd(struct tcu_device *tcu, EpId ep, CmdOpCode cmd, Reg arg) {
+    if(tcu->tcu_version.major < 4)
+        return (arg << 25) | ((Reg)ep << 4) | cmd;
+    return (arg << 26) | ((Reg)ep << 4) | cmd;
 }
 
 struct tcu_version tcu_version(struct tcu_device *tcu) {
@@ -272,7 +276,7 @@ Error tcu_send_aligned(struct tcu_device *tcu, EpId ep, uint8_t *msg, size_t len
     if(reply_lbl != 0) {
         tcu_write_unpriv_reg(tcu, UnprivReg_ARG1, (Reg)reply_lbl);
     }
-    return tcu_send_reply(tcu, msg_addr, tcu_build_cmd(ep, CmdOpCode_SEND, (Reg)reply_ep));
+    return tcu_send_reply(tcu, msg_addr, tcu_build_cmd(tcu, ep, CmdOpCode_SEND, (Reg)reply_ep));
 }
 
 Error tcu_reply_aligned(struct tcu_device *tcu, EpId ep, uint8_t *reply, size_t len,
@@ -280,13 +284,13 @@ Error tcu_reply_aligned(struct tcu_device *tcu, EpId ep, uint8_t *reply, size_t 
     Reg reply_addr = (Reg)reply;
     tcu_write_unpriv_reg(tcu, UnprivReg_DATA_ADDR, reply_addr);
     tcu_write_unpriv_reg(tcu, UnprivReg_DATA_SIZE, (Reg)len);
-    return tcu_send_reply(tcu, reply_addr, tcu_build_cmd(ep, CmdOpCode_REPLY, (Reg)msg_off));
+    return tcu_send_reply(tcu, reply_addr, tcu_build_cmd(tcu, ep, CmdOpCode_REPLY, (Reg)msg_off));
 }
 
 // returns ~(size_t)0 if there is no message or there was an error
 size_t tcu_fetch_msg(struct tcu_device *tcu, EpId ep) {
     Error e;
-    tcu_write_unpriv_reg(tcu, UnprivReg_COMMAND, tcu_build_cmd(ep, CmdOpCode_FETCH_MSG, 0));
+    tcu_write_unpriv_reg(tcu, UnprivReg_COMMAND, tcu_build_cmd(tcu, ep, CmdOpCode_FETCH_MSG, 0));
     e = tcu_get_unpriv_error(tcu);
     if(e != Error_None) {
         tculog(LOG_ERR, tcu->dev, "tcu_fetch_msg: got error %s\n", error_to_str(e));
@@ -303,7 +307,7 @@ bool tcu_has_msgs(struct tcu_device *tcu) {
 Error tcu_ack_msg(struct tcu_device *tcu, EpId ep, size_t msg_off) {
     mb();
     tcu_write_unpriv_reg(tcu, UnprivReg_COMMAND,
-                         tcu_build_cmd(ep, CmdOpCode_ACK_MSG, (Reg)msg_off));
+                         tcu_build_cmd(tcu, ep, CmdOpCode_ACK_MSG, (Reg)msg_off));
     return tcu_get_unpriv_error(tcu);
 }
 
