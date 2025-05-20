@@ -356,14 +356,8 @@ void sidecalls_handle(struct tcu_device *tcu, Reg our_act) {
         }
 
         // change back to old activity
-        if(tcu->cur_act_id != INVAL_AID) {
-            our_act = tcu_xchg_activity(tcu, tcu->cur_act_id);
-            tculog(LOG_SCALLS, tcu->dev, "Switched from %#llx to %#x\n", our_act, tcu->cur_act_id);
-        }
-        else {
-            our_act = tcu_xchg_activity(tcu, old_act);
-            tculog(LOG_SCALLS, tcu->dev, "Switched from %#llx to %#llx\n", our_act, old_act);
-        }
+        our_act = tcu_xchg_activity(tcu, old_act);
+        tculog(LOG_SCALLS, tcu->dev, "Switched from %#llx to %#llx\n", our_act, old_act);
 
         // if no events arrived in the meantime, we're done
         if(((our_act >> 16) & 0xFFFF) == 0)
