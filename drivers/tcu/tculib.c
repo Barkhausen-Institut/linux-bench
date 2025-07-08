@@ -120,6 +120,25 @@ static inline Reg tcu_read_priv_reg(struct tcu_device *tcu, unsigned int index) 
     return ioread64(tcu->priv_base + index);
 }
 
+static inline Reg tcu_build_priv_cmd(struct tcu_device *tcu, PrivCmdOpCode cmd, Reg arg) {
+    if(tcu->tcu_version.major < 4)
+        return (arg << 9) | cmd;
+    return (arg << 10) | cmd;
+}
+
+static inline void tcu_decode_priv_cmd(struct tcu_device *tcu, Reg
+                                       cmd, Reg *op, Error *err, Reg *arg) {
+    *op = cmd & 0xF;
+    if(tcu->tcu_version.major < 4) {
+        *err = (cmd >> 4) & 0x1F;
+        *arg = cmd >> 9;
+    }
+    else {
+        *err = (cmd >> 4) & 0x3F;
+        *arg = cmd >> 10;
+    }
+}
+
 static inline Error tcu_get_unpriv_error(struct tcu_device *tcu) {
     Reg cmd;
     while(true) {
@@ -132,10 +151,13 @@ static inline Error tcu_get_unpriv_error(struct tcu_device *tcu) {
 
 static inline Error tcu_get_priv_error(struct tcu_device *tcu) {
     Reg cmd;
+    Reg op, arg;
+    Error err;
     while(true) {
         cmd = tcu_read_priv_reg(tcu, PrivReg_PRIV_CMD);
-        if((cmd & 0xf) == PrivCmdOpCode_IDLE) {
-            return (Error)((cmd >> 4) & 0xf);
+        tcu_decode_priv_cmd(tcu, cmd, &op, &err, &arg);
+        if(op == PrivCmdOpCode_IDLE) {
+            return err;
         }
     }
 }
@@ -183,7 +205,8 @@ Error tcu_tlb_insert(struct tcu_device *tcu, uint16_t asid, uint64_t virt, uint6
     BUG_ON(phys >> 32 != 0);
     tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD_ARG, virt & PAGE_MASK);
     mb();
-    cmd = ((Reg)asid << 41) | ((phys & PAGE_MASK) << 9) | (tcu_flags << 9) | PrivCmdOpCode_INS_TLB;
+    cmd = tcu_build_priv_cmd(tcu, PrivCmdOpCode_INS_TLB,
+        ((Reg)asid << 32) | (phys & PAGE_MASK) | tcu_flags);
     tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD, cmd);
     e = tcu_get_priv_error(tcu);
     if(e)
@@ -193,7 +216,7 @@ Error tcu_tlb_insert(struct tcu_device *tcu, uint16_t asid, uint64_t virt, uint6
 
 Error tcu_tlb_invalidate(struct tcu_device *tcu) {
     Error e;
-    tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD, PrivCmdOpCode_INV_TLB);
+    tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD, tcu_build_priv_cmd(tcu, PrivCmdOpCode_INV_TLB, 0));
     e = tcu_get_priv_error(tcu);
     if(e)
         tculog(LOG_ERR, tcu->dev, "failed to invalidate TLB, got error %s\n", error_to_str(e));
@@ -203,21 +226,23 @@ Error tcu_tlb_invalidate(struct tcu_device *tcu) {
 Error tcu_abort_cmd(struct tcu_device *tcu, Reg *cmd) {
     Reg priv_cmd;
     Error err;
+    Reg op, arg;
 
     // save the old value before aborting
     *cmd = tcu_read_unpriv_reg(tcu, UnprivReg_COMMAND);
     // ensure that we read the command register before the abort has been executed
     mb();
-    tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD, PrivCmdOpCode_ABORT_CMD);
+    tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD,
+        tcu_build_priv_cmd(tcu, PrivCmdOpCode_ABORT_CMD, 0));
 
     while(1) {
         priv_cmd = tcu_read_priv_reg(tcu, PrivReg_PRIV_CMD);
-        if((priv_cmd & 0xF) == PrivCmdOpCode_IDLE) {
-            err = (priv_cmd >> 4) & 0x1F;
+        tcu_decode_priv_cmd(tcu, priv_cmd, &op, &err, &arg);
+        if(op == PrivCmdOpCode_IDLE) {
             if(err != 0)
                 return err;
 
-            if((priv_cmd >> 9) == 0) {
+            if(arg == 0) {
                 // if the command was finished successfully, use the current command register
                 // to ensure that we don't forget the error code
                 *cmd = tcu_read_unpriv_reg(tcu, UnprivReg_COMMAND);
@@ -232,7 +257,8 @@ Error tcu_abort_cmd(struct tcu_device *tcu, Reg *cmd) {
 
 Reg tcu_xchg_activity(struct tcu_device *tcu, Reg new_act) {
     Error e;
-    tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD, (new_act << 9) | PrivCmdOpCode_XCHG_ACT);
+    tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD,
+        tcu_build_priv_cmd(tcu, PrivCmdOpCode_XCHG_ACT, new_act));
     e = tcu_get_priv_error(tcu);
     BUG_ON(e != Error_None);
     return tcu_read_priv_reg(tcu, PrivReg_PRIV_CMD_ARG) & 0xFFFFFFFF;
@@ -318,7 +344,8 @@ void tcu_ack_irq(struct tcu_device *tcu, int irq) {
     }
     else {
         Error e;
-        tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD, PrivCmdOpCode_FETCH_IRQ);
+        tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD,
+            tcu_build_priv_cmd(tcu, PrivCmdOpCode_FETCH_IRQ, 0));
         e = tcu_get_priv_error(tcu);
         BUG_ON(e != Error_None);
     }
