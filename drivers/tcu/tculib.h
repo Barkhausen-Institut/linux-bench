@@ -57,7 +57,7 @@ static int tcu_log_level = LOG_INFO | LOG_ERR | LOG_ACT;
 
 #define TOTAL_EPS(tcu)        (tcu_is_gem5(tcu) ? 192 : 128)
 /// The number of external registers
-#define EXT_REGS(tcu)         (tcu->tcu_version.major < 3 ? 3 : 6)
+#define EXT_REGS(tcu)         (tcu->tcu_version.major < 3 ? 3 : 7)
 /// The number of unprivileged registers
 #define UNPRIV_REGS           6
 /// The number of registers per EP
