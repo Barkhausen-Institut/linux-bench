@@ -346,6 +346,8 @@ static irqreturn_t __maybe_unused tcu_irq_handler(int irq, void *ndev) {
     return IRQ_HANDLED;
 }
 
+void tcu_task_switch(bool preempt, struct task_struct *prev, struct task_struct *next);
+
 void tcu_task_switch(bool preempt, struct task_struct *prev, struct task_struct *next) {
     struct m3_activity *p_act, *n_act;
     unsigned long flags;
@@ -470,6 +472,11 @@ static int tcu_probe(struct platform_device *pdev) {
     dev_t dev_no;
     int retval;
 
+    // allow rdcycle from userspace
+    // FIXME: this doesn't belong here, but it seems to be the easiest way at the moment to enable
+    // that for us.
+    csr_write(CSR_SCOUNTEREN, 0x7);
+
     tcu = kmalloc(sizeof(struct tcu_device), GFP_KERNEL);
     if(!tcu) {
         tculog(LOG_ERR, dev, "kmalloc for tcu_device failed\n");
@@ -570,7 +577,7 @@ error:
     return -1;
 }
 
-static int tcu_remove(struct platform_device *pdev) {
+static void tcu_remove(struct platform_device *pdev) {
     struct tcu_device *tcu = platform_get_drvdata(pdev);
 
     kfree(tcu->snd_buf);
@@ -579,8 +586,6 @@ static int tcu_remove(struct platform_device *pdev) {
     iounmap(tcu->unpriv_base);
     destroy_tcu_dev(tcu);
     kfree(tcu);
-
-    return 0;
 }
 
 static const struct of_device_id tcu_match[] = {

@@ -32,6 +32,9 @@ static inline unsigned long _get_cycles(void) {
     return val;
 }
 
+asmlinkage void sysc_trace_enter(unsigned int a0);
+asmlinkage void sysc_trace_exit(void);
+
 asmlinkage void sysc_trace_enter(unsigned int a0) {
     if(current->pid == sysc_pid) {
         syscalls[sysc_counter].no = a0;

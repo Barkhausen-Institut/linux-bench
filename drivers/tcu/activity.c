@@ -148,6 +148,8 @@ void activity_start(struct tcu_device *tcu, struct m3_activity *act, pid_t pid) 
     env->platform = tcu->platform;
 }
 
+void tcu_activity_wakeup_worker(void);
+
 void tcu_activity_wakeup_worker(void) {
     extern struct tcu_device *tcu;
     struct m3_activity *act;

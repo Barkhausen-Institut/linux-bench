@@ -5,6 +5,7 @@
 #include <linux/cdev.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
+#include <linux/minmax.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
 
@@ -30,8 +31,6 @@ static int tcu_log_level = LOG_INFO | LOG_ERR | LOG_ACT;
             _dev_info(dev, dev_fmt(fmt), ##__VA_ARGS__); \
     }                                                    \
     while(0)
-
-#define MIN(a, b)             ((a) < (b) ? (a) : (b))
 
 // privileged activity id
 #define PRIV_AID              0xffff
