@@ -81,6 +81,15 @@ typedef enum {
     UnprivReg_PRINT = 0x5,
 } UnprivReg;
 
+typedef enum {
+    /// Enables/disables the tile
+    ConfigReg_Enable = 0,
+    /// Issues interrupt 0 to start the core
+    ConfigReg_Int0 = 1,
+    /// Enables/disables the instruction trace
+    ConfigReg_TraceEnable = 8,
+} ConfigReg;
+
 static inline TileId tcu_nocid_to_tileid(struct tcu_device *tcu, uint16_t tile) {
     size_t i;
     for(i = 0; i < MAX_CHIPS * MAX_TILES; ++i) {
@@ -120,14 +129,27 @@ static inline Reg tcu_read_priv_reg(struct tcu_device *tcu, unsigned int index) 
     return ioread64(tcu->priv_base + index);
 }
 
+static inline Reg *tcu_conf_base(struct tcu_device *tcu) {
+    Reg *base;
+    if(tcu->tcu_version.major < 4)
+        base = tcu->unpriv_base + (0x3028 / sizeof(Reg));
+    else
+        base = tcu->unpriv_base + (0x203000 / sizeof(Reg));
+    return base;
+}
+
+static inline void tcu_write_conf_reg(struct tcu_device *tcu, unsigned int index, Reg val) {
+    iowrite64(val, tcu_conf_base(tcu) + index);
+}
+
 static inline Reg tcu_build_priv_cmd(struct tcu_device *tcu, PrivCmdOpCode cmd, Reg arg) {
     if(tcu->tcu_version.major < 4)
         return (arg << 9) | cmd;
     return (arg << 10) | cmd;
 }
 
-static inline void tcu_decode_priv_cmd(struct tcu_device *tcu, Reg
-                                       cmd, Reg *op, Error *err, Reg *arg) {
+static inline void tcu_decode_priv_cmd(struct tcu_device *tcu, Reg cmd, Reg *op, Error *err,
+                                       Reg *arg) {
     *op = cmd & 0xF;
     if(tcu->tcu_version.major < 4) {
         *err = (cmd >> 4) & 0x1F;
@@ -206,7 +228,7 @@ Error tcu_tlb_insert(struct tcu_device *tcu, uint16_t asid, uint64_t virt, uint6
     tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD_ARG, virt & PAGE_MASK);
     mb();
     cmd = tcu_build_priv_cmd(tcu, PrivCmdOpCode_INS_TLB,
-        ((Reg)asid << 32) | (phys & PAGE_MASK) | tcu_flags);
+                             ((Reg)asid << 32) | (phys & PAGE_MASK) | tcu_flags);
     tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD, cmd);
     e = tcu_get_priv_error(tcu);
     if(e)
@@ -232,8 +254,7 @@ Error tcu_abort_cmd(struct tcu_device *tcu, Reg *cmd) {
     *cmd = tcu_read_unpriv_reg(tcu, UnprivReg_COMMAND);
     // ensure that we read the command register before the abort has been executed
     mb();
-    tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD,
-        tcu_build_priv_cmd(tcu, PrivCmdOpCode_ABORT_CMD, 0));
+    tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD, tcu_build_priv_cmd(tcu, PrivCmdOpCode_ABORT_CMD, 0));
 
     while(1) {
         priv_cmd = tcu_read_priv_reg(tcu, PrivReg_PRIV_CMD);
@@ -258,7 +279,7 @@ Error tcu_abort_cmd(struct tcu_device *tcu, Reg *cmd) {
 Reg tcu_xchg_activity(struct tcu_device *tcu, Reg new_act) {
     Error e;
     tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD,
-        tcu_build_priv_cmd(tcu, PrivCmdOpCode_XCHG_ACT, new_act));
+                       tcu_build_priv_cmd(tcu, PrivCmdOpCode_XCHG_ACT, new_act));
     e = tcu_get_priv_error(tcu);
     BUG_ON(e != Error_None);
     return tcu_read_priv_reg(tcu, PrivReg_PRIV_CMD_ARG) & 0xFFFFFFFF;
@@ -339,13 +360,12 @@ Error tcu_ack_msg(struct tcu_device *tcu, EpId ep, size_t msg_off) {
 
 void tcu_ack_irq(struct tcu_device *tcu, int irq) {
     if(!tcu_is_gem5(tcu)) {
-        // TODO: temporary (add to spec and make gem5 behave the same)
-        tcu_write_priv_reg(tcu, (0x1030 + (irq - 1)) / sizeof(Reg), 0);
+        tcu_write_conf_reg(tcu, ConfigReg_Int0, 0);
     }
     else {
         Error e;
         tcu_write_priv_reg(tcu, PrivReg_PRIV_CMD,
-            tcu_build_priv_cmd(tcu, PrivCmdOpCode_FETCH_IRQ, 0));
+                           tcu_build_priv_cmd(tcu, PrivCmdOpCode_FETCH_IRQ, 0));
         e = tcu_get_priv_error(tcu);
         BUG_ON(e != Error_None);
     }

@@ -54,7 +54,7 @@ static int tcu_log_level = LOG_INFO | LOG_ERR | LOG_ACT;
 /// The receive EP for sidecalls from the kernel for TileMux
 #define TMSIDE_REP            (PMEM_PROT_EPS + 2)
 
-#define TOTAL_EPS(tcu)        (tcu_is_gem5(tcu) ? 192 : 128)
+#define TOTAL_EPS(tcu)        (tcu_is_gem5(tcu) ? 192 : (tcu->tcu_version.major < 4 ? 128 : 512))
 /// The number of external registers
 #define EXT_REGS(tcu)         (tcu->tcu_version.major < 3 ? 3 : 7)
 /// The number of unprivileged registers
