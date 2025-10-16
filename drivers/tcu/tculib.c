@@ -285,11 +285,19 @@ Reg tcu_xchg_activity(struct tcu_device *tcu, Reg new_act) {
     return tcu_read_priv_reg(tcu, PrivReg_PRIV_CMD_ARG) & 0xFFFFFFFF;
 }
 
-bool tcu_get_cu_req(struct tcu_device *tcu, struct cureq_foreign_msg *core_req) {
-    Reg req = tcu_read_priv_reg(tcu, PrivReg_CORE_REQ);
-    if((req & 0x7) == 0x2) {
-        core_req->act = req >> 48;
-        core_req->ep = (req >> 3) & 0xFFFF;
+bool tcu_get_cu_req(struct tcu_device *tcu, struct cureq_info *req) {
+    Reg reg = tcu_read_priv_reg(tcu, PrivReg_CORE_REQ);
+    if((reg & 0x7) == 0x2) {
+        req->type = ForeignMsg;
+        req->foreign_msg.act = reg >> 48;
+        req->foreign_msg.ep = (reg >> 3) & 0xFFFF;
+        return true;
+    }
+    if((reg & 0x7) == 0x3) {
+        req->type = PMPFailure;
+        req->pmp_failure.phys = reg >> 32;
+        req->pmp_failure.write = ((reg >> 3) & 0x1) != 0;
+        req->pmp_failure.error = (Error)((reg >> 4) & 0x1ffff);
         return true;
     }
     return false;

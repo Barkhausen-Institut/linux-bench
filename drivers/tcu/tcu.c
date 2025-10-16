@@ -293,7 +293,7 @@ static unsigned int tcu_poll(struct file *filp, struct poll_table_struct *wait) 
 }
 
 static irqreturn_t __maybe_unused tcu_irq_handler(int irq, void *ndev) {
-    struct cureq_foreign_msg core_req;
+    struct cureq_info cu_req;
     struct m3_activity *act;
     Reg old_act;
 
@@ -301,37 +301,44 @@ static irqreturn_t __maybe_unused tcu_irq_handler(int irq, void *ndev) {
 
     tculog(LOG_IRQ, tcu->dev, "Got TCU irq %d\n", irq);
 
-    if(tcu_get_cu_req(tcu, &core_req)) {
-        tculog(LOG_IRQ, tcu->dev, "Got foreign message core request (act=%u, ep=%llu)\n",
-               core_req.act, core_req.ep);
+    if(tcu_get_cu_req(tcu, &cu_req)) {
+        if(cu_req.type == ForeignMsg) {
+            tculog(LOG_IRQ, tcu->dev, "Got foreign message core request (act=%u, ep=%llu)\n",
+                   cu_req.foreign_msg.act, cu_req.foreign_msg.ep);
 
-        // if it's for us, handle side calls
-        if(core_req.act == PRIV_AID) {
-            // we know that we're received a message and the TCU hasn't increased the counter. we
-            // also know that we always handle all messages before we switch back to another
-            // activity. therefore, we can just set one message here.
-            // TODO maybe we want to execute that in process ctx rather than in interrupt ctx?
-            sidecalls_handle(tcu, PRIV_AID | (1 << 16));
-        }
-        // if it's for the current app, increase message counter
-        else if(core_req.act == tcu->cur_act_id) {
-            // switch to idle to get the current message count
-            old_act = tcu_xchg_activity(tcu, INVAL_AID);
-            // add message
-            old_act += 1 << 16;
-            // we know that idle never receives messages, therefore there is nothing else to do
-            tcu_xchg_activity(tcu, old_act);
-        }
-        else {
-            act = activity_from_id(tcu, core_req.act);
-            if(act == NULL)
-                tculog(LOG_ERR, tcu->dev, "Received message for unknown activity %u\n",
-                       core_req.act);
-            else {
-                act->cur_act += 1 << 16;
-                tculog(LOG_ACTSW, tcu->dev, "Waking up activity %d\n", act->id);
-                wake_up(&act->wait_queue);
+            // if it's for us, handle side calls
+            if(cu_req.foreign_msg.act == PRIV_AID) {
+                // we know that we're received a message and the TCU hasn't increased the counter.
+                // we also know that we always handle all messages before we switch back to another
+                // activity. therefore, we can just set one message here.
+                // TODO maybe we want to execute that in process ctx rather than in interrupt ctx?
+                sidecalls_handle(tcu, PRIV_AID | (1 << 16));
             }
+            // if it's for the current app, increase message counter
+            else if(cu_req.foreign_msg.act == tcu->cur_act_id) {
+                // switch to idle to get the current message count
+                old_act = tcu_xchg_activity(tcu, INVAL_AID);
+                // add message
+                old_act += 1 << 16;
+                // we know that idle never receives messages, therefore there is nothing else to do
+                tcu_xchg_activity(tcu, old_act);
+            }
+            else {
+                act = activity_from_id(tcu, cu_req.foreign_msg.act);
+                if(act == NULL)
+                    tculog(LOG_ERR, tcu->dev, "Received message for unknown activity %u\n",
+                           cu_req.foreign_msg.act);
+                else {
+                    act->cur_act += 1 << 16;
+                    tculog(LOG_ACTSW, tcu->dev, "Waking up activity %d\n", act->id);
+                    wake_up(&act->wait_queue);
+                }
+            }
+        }
+        else if(cu_req.type == PMPFailure) {
+            tculog(LOG_IRQ, tcu->dev, "Got PMP failure for %s access to %u: error %d",
+                   cu_req.pmp_failure.write ? "write" : "read", cu_req.pmp_failure.phys,
+                   cu_req.pmp_failure.error);
         }
 
         tcu_set_cu_resp(tcu);
@@ -511,6 +518,8 @@ static int tcu_probe(struct platform_device *pdev) {
 
     // map MMIO region
     tcu_res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+    tculog(LOG_INFO, tcu->dev, "Found MMIO region from %#llx to %#llx\n", tcu_res->start,
+           tcu_res->end);
     tcu->unpriv_base = (uint64_t *)devm_ioremap_resource(&pdev->dev, tcu_res);
     if(IS_ERR(tcu->unpriv_base)) {
         tculog(LOG_ERR, dev, "ioremap for the TCU's MMIO region failed\n");

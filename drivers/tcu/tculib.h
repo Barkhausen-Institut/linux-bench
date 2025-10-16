@@ -140,9 +140,24 @@ typedef struct {
     Reg size;
 } TCUState;
 
-struct cureq_foreign_msg {
-    ActId act;
-    EpId ep;
+typedef enum {
+    ForeignMsg,
+    PMPFailure,
+} cureq_type;
+
+struct cureq_info {
+    cureq_type type;
+    union {
+        struct {
+            ActId act;
+            EpId ep;
+        } foreign_msg;
+        struct {
+            u32 phys;
+            bool write;
+            Error error;
+        } pmp_failure;
+    };
 };
 
 static inline bool tcu_is_gem5(struct tcu_device *tcu) {
@@ -156,7 +171,7 @@ Error tcu_tlb_insert(struct tcu_device *tcu, uint16_t asid, uint64_t virt, uint6
 Error tcu_tlb_invalidate(struct tcu_device *tcu);
 Error tcu_abort_cmd(struct tcu_device *tcu, Reg *cmd);
 Reg tcu_xchg_activity(struct tcu_device *tcu, Reg new_act);
-bool tcu_get_cu_req(struct tcu_device *tcu, struct cureq_foreign_msg *core_req);
+bool tcu_get_cu_req(struct tcu_device *tcu, struct cureq_info *req);
 void tcu_set_cu_resp(struct tcu_device *tcu);
 Error tcu_send_aligned(struct tcu_device *tcu, EpId ep, uint8_t *msg, size_t len, Label reply_lbl,
                        EpId reply_ep);
