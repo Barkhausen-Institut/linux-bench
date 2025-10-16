@@ -203,9 +203,9 @@ void activity_switch(struct tcu_device *tcu, struct m3_activity *p_act, struct m
     if(p_act) {
         p_act->cur_act = prev_reg;
         // if the previous activity has still messages, wake it up to ensure that we don't wait
-        // forever. for example, if the app just used epoll to wait for the next message, but a
-        // message arrived between the epoll call and now, we didn't receive an interrupt and
-        // therefore need to wakeup the queue here.
+        // forever. for example, if the app just used wait_msg ioctl to wait for the next
+        // message, but a message arrived between the ioctl call and now, we didn't receive an
+        // interrupt and therefore need to wakeup the queue here.
         if(prev_reg >> 16) {
             p_act->wakeup = 1;
             tcu->pending_wakeups = 1;

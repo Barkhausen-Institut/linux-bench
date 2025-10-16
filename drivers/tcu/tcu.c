@@ -28,9 +28,6 @@
 #include <linux/delay.h>
 #include <linux/slab.h>
 
-// poll_wait etc.
-#include <linux/poll.h>
-
 // wait for a new activity to start
 #define IOCTL_WAIT_ACT   _IOR('q', 1, ActId *)
 // register an activity
@@ -41,6 +38,8 @@
 #define IOCTL_UNREG_ACT  _IOW('q', 4, unsigned long)
 // noop
 #define IOCTL_NOOP       _IO('q', 5)
+// wait for new messages
+#define IOCTL_WAIT_MSG   _IO('q', 6)
 
 typedef struct {
     uint64_t arg1;
@@ -91,6 +90,40 @@ static inline void ensure_current_activity(struct tcu_device *tcu) {
         struct m3_activity *own_act = activity_from_pid(tcu, current->pid);
         activity_switch(tcu, tcu->cur_act, own_act);
     }
+}
+
+static int ioctl_wait_msg(struct tcu_device *tcu) {
+    unsigned long flags;
+
+    spin_lock_irqsave(&tcu->lock, flags);
+
+    ensure_current_activity(tcu);
+
+    while(!tcu_has_msgs(tcu)) {
+        BUG_ON(tcu->cur_act != NULL && tcu->cur_act->pid != current->pid);
+
+        tculog(LOG_ACT, tcu->dev, "waiting for new message\n");
+
+        struct m3_activity *own_act = tcu->cur_act;
+
+        // push invalid activity
+        activity_switch(tcu, tcu->cur_act, NULL);
+
+        spin_unlock_irqrestore(&tcu->lock, flags);
+
+        wait_event_interruptible(own_act->wait_queue, true);
+
+        spin_lock_irqsave(&tcu->lock, flags);
+
+        // at this point we don't know who held the tcu before
+        ensure_current_activity(tcu);
+
+        tculog(LOG_ACT, tcu->dev, "woke up from waiting for new message\n");
+    }
+
+    spin_unlock_irqrestore(&tcu->lock, flags);
+
+    return 0;
 }
 
 static int ioctl_wait_act(struct tcu_device *tcu, unsigned long arg) {
@@ -175,10 +208,11 @@ static long int tcu_ioctl(struct file *f, unsigned int cmd, unsigned long arg) {
     unsigned long flags;
     long int res = -EINVAL;
 
-    if(cmd != IOCTL_WAIT_ACT)
+    if(cmd != IOCTL_WAIT_ACT && cmd != IOCTL_WAIT_MSG)
         spin_lock_irqsave(&tcu->lock, flags);
 
     switch(cmd) {
+        case IOCTL_WAIT_MSG: res = ioctl_wait_msg(tcu); break;
         case IOCTL_WAIT_ACT: res = ioctl_wait_act(tcu, arg); break;
         case IOCTL_REG_ACT: res = ioctl_reg_act(tcu, arg); break;
         case IOCTL_TLB_INSERT: res = ioctl_tlb_insert(tcu, arg); break;
@@ -189,7 +223,7 @@ static long int tcu_ioctl(struct file *f, unsigned int cmd, unsigned long arg) {
             break;
     }
 
-    if(cmd != IOCTL_WAIT_ACT)
+    if(cmd != IOCTL_WAIT_ACT && cmd != IOCTL_WAIT_MSG)
         spin_unlock_irqrestore(&tcu->lock, flags);
 
     return res;
@@ -310,21 +344,6 @@ static int tcu_dev_mmap(struct file *file, struct vm_area_struct *vma) {
     return 0;
 }
 
-static unsigned int tcu_poll(struct file *filp, struct poll_table_struct *wait) {
-    __poll_t mask = 0;
-
-    if(tcu->cur_act) {
-        poll_wait(filp, &tcu->cur_act->wait_queue, wait);
-
-        if(tcu_has_msgs(tcu))
-            mask |= POLLIN | POLLRDNORM;
-
-        tculog(LOG_POLL, tcu->dev, "poll with activity %d: mask=%x\n", tcu->cur_act_id, mask);
-    }
-
-    return mask;
-}
-
 static irqreturn_t __maybe_unused tcu_irq_handler(int irq, void *ndev) {
     struct cureq_info cu_req;
     struct m3_activity *act;
@@ -393,7 +412,6 @@ static struct file_operations fops = {
     .owner = THIS_MODULE,
     .mmap = tcu_dev_mmap,
     .unlocked_ioctl = tcu_ioctl,
-    .poll = tcu_poll,
 };
 
 static void init_tileid_translation(struct tcu_device *tcu, uint64_t *raw_tile_ids,
