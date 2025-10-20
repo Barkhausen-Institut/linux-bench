@@ -86,6 +86,13 @@ static unsigned long vaddr2paddr(unsigned long address, uint8_t *perm) {
     return phys;
 }
 
+static inline void ensure_current_activity(struct tcu_device *tcu) {
+    if(!tcu->cur_act || !tcu->cur_act->pid || tcu->cur_act->pid != current->pid) {
+        struct m3_activity *own_act = activity_from_pid(tcu, current->pid);
+        activity_switch(tcu, tcu->cur_act, own_act);
+    }
+}
+
 static int ioctl_wait_act(struct tcu_device *tcu, unsigned long arg) {
     struct m3_activity *act = activity_wait(tcu);
     if(!act)
@@ -188,6 +195,21 @@ static long int tcu_ioctl(struct file *f, unsigned int cmd, unsigned long arg) {
     return res;
 }
 
+static struct vm_area_struct *vma_tcu_map = NULL;
+
+static inline void tcu_dev_unmap_current(void) {
+    if(vma_tcu_map == NULL)
+        return;
+
+    zap_vma_ptes(vma_tcu_map, vma_tcu_map->vm_start, vma_tcu_map->vm_end - vma_tcu_map->vm_start);
+
+    vma_tcu_map = NULL;
+}
+
+/*  - unmap tcu from the task having it before
+ *  - switch to new activity in tcu
+ *  - map tcu to current task
+ */
 static int tcu_dev_mmap(struct file *file, struct vm_area_struct *vma) {
     int res, io = 0;
     unsigned long expected_prot;
@@ -245,6 +267,12 @@ static int tcu_dev_mmap(struct file *file, struct vm_area_struct *vma) {
             return -EINVAL;
     }
 
+    if(ty == MemType_TCU) {
+        tcu_dev_unmap_current();
+
+        ensure_current_activity(tcu);
+    }
+
     spin_unlock_irqrestore(&tcu->lock, flags);
 
     // check if the size and protection is as expected
@@ -272,6 +300,11 @@ static int tcu_dev_mmap(struct file *file, struct vm_area_struct *vma) {
     if(res) {
         tculog(LOG_ERR, tcu->dev, "mmap - remap_pfn_range failed\n");
         return -EAGAIN;
+    }
+
+    if(ty == MemType_TCU) {
+        BUG_ON(vma_tcu_map != NULL);
+        vma_tcu_map = vma;
     }
 
     return 0;
@@ -351,28 +384,6 @@ static irqreturn_t __maybe_unused tcu_irq_handler(int irq, void *ndev) {
     spin_unlock(&tcu->lock);
 
     return IRQ_HANDLED;
-}
-
-void tcu_task_switch(bool preempt, struct task_struct *prev, struct task_struct *next);
-
-void tcu_task_switch(bool preempt, struct task_struct *prev, struct task_struct *next) {
-    struct m3_activity *p_act, *n_act;
-    unsigned long flags;
-
-    // module not initialized yet?
-    if(!tcu)
-        return;
-
-    spin_lock_irqsave(&tcu->lock, flags);
-
-    p_act = tcu->cur_act;
-    BUG_ON(p_act != NULL && p_act->pid != prev->pid);
-    n_act = activity_from_pid(tcu, next->pid);
-
-    if(p_act != NULL || n_act != NULL)
-        activity_switch(tcu, p_act, n_act);
-
-    spin_unlock_irqrestore(&tcu->lock, flags);
 }
 
 #define DEV_COUNT 1

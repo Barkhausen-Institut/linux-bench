@@ -6774,8 +6774,6 @@ static inline void proxy_tag_curr(struct rq *rq, struct task_struct *owner)
 	enqueue_task(rq, owner, ENQUEUE_NOCLOCK | ENQUEUE_RESTORE);
 }
 
-extern void tcu_task_switch(bool preempt, struct task_struct *prev, struct task_struct *next);
-
 /*
  * __schedule() is the main scheduler function.
  *
@@ -6957,7 +6955,6 @@ keep_resched:
 		psi_sched_switch(prev, next, !task_on_rq_queued(prev) ||
 					     prev->se.sched_delayed);
 
-		tcu_task_switch(preempt, prev, next);
 		trace_sched_switch(preempt, prev, next, prev_state);
 
 		/* Also unlocks the rq: */
