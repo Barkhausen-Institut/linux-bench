@@ -97,8 +97,18 @@ struct m3_activity *activity_wait(struct tcu_device *tcu) {
         return NULL;
     }
 
-retry:
-    while(tcu->wait_list == NULL) {
+    while(1) {
+        tculog(LOG_ACT, tcu->dev, "searching for waiting activity\n");
+        prev = NULL;
+        act = tcu->wait_list;
+        while(act && act->state != A_READY) {
+            tculog(LOG_ACT, tcu->dev, "activity %d has state %d\n", act->id, act->state);
+            prev = act;
+            act = act->next;
+        }
+        if(act)
+            break;
+
         tculog(LOG_ACT, tcu->dev, "waiting for new activity\n");
         tcu->waiting_task = get_current();
         spin_unlock_irqrestore(&tcu->lock, flags);
@@ -108,15 +118,6 @@ retry:
         tculog(LOG_ACT, tcu->dev, "woke up from waiting for new activity\n");
         tcu->waiting_task = NULL;
     }
-
-    prev = NULL;
-    act = tcu->wait_list;
-    while(act && act->state != A_READY) {
-        prev = act;
-        act = act->next;
-    }
-    if(!act)
-        goto retry;
 
     tculog(LOG_ACT, tcu->dev, "got new activity (%d)\n", act->id);
 
