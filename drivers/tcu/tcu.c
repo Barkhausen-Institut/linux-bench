@@ -58,29 +58,39 @@ struct tcu_device *tcu = NULL;
 
 // source:
 // https://github.com/davidhcefx/Translate-Virtual-Address-To-Physical-Address-in-Linux-Kernel
-static unsigned long vaddr2paddr(unsigned long address, uint8_t *perm) {
-    uint64_t phys = 0;
-    pgd_t *pgd = pgd_offset(current->mm, address);
-    *perm = 0;
+static pte_t *request_pte(struct mm_struct *mm, unsigned long address) {
+    pgd_t *pgd = pgd_offset(mm, address);
     if(!pgd_none(*pgd) && !pgd_bad(*pgd)) {
         p4d_t *p4d = p4d_offset(pgd, address);
         if(!p4d_none(*p4d) && !p4d_bad(*p4d)) {
             pud_t *pud = pud_offset(p4d, address);
             if(!pud_none(*pud) && !pud_bad(*pud)) {
                 pmd_t *pmd = pmd_offset(pud, address);
-                if(!pmd_none(*pmd) && !pmd_bad(*pmd)) {
-                    pte_t *pte = pte_offset_map(pmd, address);
-                    if(!pte_none(*pte)) {
-                        struct page *pg = pte_page(*pte);
-                        *perm |= PAGE_R;
-                        if(pte_write(*pte))
-                            *perm |= PAGE_W;
-                        phys = page_to_phys(pg);
-                    }
-                    pte_unmap(pte);
-                }
+                if(!pmd_none(*pmd) && !pmd_bad(*pmd))
+                    return pte_offset_map(pmd, address);
             }
         }
+    }
+    return NULL;
+}
+
+static void release_pte(pte_t *pte) {
+    pte_unmap(pte);
+}
+
+static unsigned long vaddr2paddr(unsigned long address, uint8_t *perm) {
+    uint64_t phys = 0;
+    pte_t *pte = request_pte(current->mm, address);
+    *perm = 0;
+    if(pte) {
+        if(!pte_none(*pte)) {
+            struct page *pg = pte_page(*pte);
+            *perm |= PAGE_R;
+            if(pte_write(*pte))
+                *perm |= PAGE_W;
+            phys = page_to_phys(pg);
+        }
+        release_pte(pte);
     }
     return phys;
 }
