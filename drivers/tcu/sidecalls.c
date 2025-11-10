@@ -16,10 +16,10 @@ typedef enum {
     Sidecall_MAP = 0x3,
     Sidecall_TRANSLATE = 0x4,
     Sidecall_REQUEST_EP = 0x5,
-    Sidecall_DERIVE_QUOTA = 0x8,
-    Sidecall_GET_QUOTA = 0x9,
-    Sidecall_SET_QUOTA = 0xA,
-    Sidecall_SHUTDOWN = 0xD,
+    Sidecall_DERIVE_QUOTA = 0xA,
+    Sidecall_GET_QUOTA = 0xB,
+    Sidecall_SET_QUOTA = 0xC,
+    Sidecall_SHUTDOWN = 0xF,
 } Sidecalls;
 
 typedef enum {
@@ -277,7 +277,10 @@ static void sidecalls_handle_single(struct tcu_device *tcu, const DefaultRequest
             break;
         case Sidecall_MAP: sidecalls_map(tcu, (SideCallMap *)req, &res); break;
         case Sidecall_TRANSLATE: sidecalls_translate(tcu, (SideCallTranslate *)req, &res); break;
-        case Sidecall_SHUTDOWN: sidecalls_shutdown(tcu); shutdown = true; break;
+        case Sidecall_SHUTDOWN:
+            sidecalls_shutdown(tcu);
+            shutdown = true;
+            break;
         default: tculog(LOG_ERR, tcu->dev, "Ignoring side call %llu\n", req->opcode); break;
     }
 
@@ -291,7 +294,7 @@ static void sidecalls_handle_single(struct tcu_device *tcu, const DefaultRequest
     // if we should shut down, just stay here
     if(shutdown) {
         while(1)
-            asm volatile ("wfi");
+            asm volatile("wfi");
     }
 }
 
