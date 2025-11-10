@@ -122,7 +122,7 @@ static inline void tcu_dev_map_current(struct tcu_device *tcu, struct vm_area_st
     tcu_owner_mm = current->mm;
 }
 
-static int ioctl_wait_msg(struct tcu_device *tcu) {
+static int ioctl_wait_msg(struct tcu_device *tcu, unsigned long arg) {
     struct m3_activity *act;
 
     // ensure we do not own the TCU
@@ -141,13 +141,20 @@ static int ioctl_wait_msg(struct tcu_device *tcu) {
     else
         act = activity_from_pid(tcu, current->pid);
 
-    tculog(LOG_ACT, tcu->dev, "waiting for new message (activity %#x)\n", act->id);
+    tculog(LOG_ACT, tcu->dev, "waiting for new message (activity %#x, timeout=%luns)\n", act->id,
+           arg);
 
     // now wait we are waked up by the TCU IRQ handler
     // TODO this currently assumes that this activity is not made the current one while waiting.
     // When a process has multiple threads, this does not necessarily hold.
     // TODO we also need to take care not to delete this activity while waiting
-    wait_event_interruptible_lock_irq(act->wait_queue, (act->cur_act >> 16) != 0, tcu->lock);
+    if(arg != 0) {
+        long timeout_j = nsecs_to_jiffies(arg);
+        wait_event_interruptible_lock_irq_timeout(act->wait_queue, (act->cur_act >> 16) != 0,
+                                                  tcu->lock, timeout_j);
+    }
+    else
+        wait_event_interruptible_lock_irq(act->wait_queue, (act->cur_act >> 16) != 0, tcu->lock);
 
     tculog(LOG_ACT, tcu->dev, "waiting for new message wakeup (activity %#x, msgs %llu)\n", act->id,
            (act->cur_act >> 16));
@@ -241,7 +248,7 @@ static long int tcu_ioctl(struct file *f, unsigned int cmd, unsigned long arg) {
         spin_lock_irqsave(&tcu->lock, flags);
 
     switch(cmd) {
-        case IOCTL_WAIT_MSG: res = ioctl_wait_msg(tcu); break;
+        case IOCTL_WAIT_MSG: res = ioctl_wait_msg(tcu, arg); break;
         case IOCTL_WAIT_ACT: res = ioctl_wait_act(tcu, arg); break;
         case IOCTL_REG_ACT: res = ioctl_reg_act(tcu, arg); break;
         case IOCTL_TLB_INSERT: res = ioctl_tlb_insert(tcu, arg); break;
