@@ -6,6 +6,7 @@
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/minmax.h>
+#include <linux/mutex.h>
 #include <linux/printk.h>
 #include <linux/sched.h>
 
@@ -23,7 +24,7 @@ enum {
     LOG_SCALLS = 128,
 };
 
-static int tcu_log_level = LOG_INFO | LOG_ERR | LOG_ACT;
+static int tcu_log_level = LOG_INFO | LOG_ERR;
 
 #define tculog(lvl, dev, fmt, ...)                       \
     do {                                                 \
@@ -100,6 +101,7 @@ struct tcu_device {
     struct device *char_dev;
     int irq;
     spinlock_t lock;
+    struct mutex mmap_lock;
 
     // start address of the unprivileged und privileged tcu mmio region
     Reg *unpriv_base;

@@ -95,44 +95,64 @@ static unsigned long vaddr2paddr(unsigned long address, uint8_t *perm) {
     return phys;
 }
 
-static inline void ensure_current_activity(struct tcu_device *tcu) {
-    if(!tcu->cur_act || !tcu->cur_act->pid || tcu->cur_act->pid != current->pid) {
-        struct m3_activity *own_act = activity_from_pid(tcu, current->pid);
-        activity_switch(tcu, tcu->cur_act, own_act);
-    }
+static struct vm_area_struct *tcu_owner_vma = NULL;
+static struct mm_struct *tcu_owner_mm = NULL;
+static pid_t tcu_owner = 0;
+
+static inline void tcu_dev_unmap(struct tcu_device *tcu) {
+    if(tcu_owner_vma == NULL)
+        return;
+
+    tculog(LOG_MEM, tcu->dev, "unmapping TCU from process %d\n", tcu_owner);
+
+    zap_vma_ptes(tcu_owner_vma, tcu_owner_vma->vm_start,
+                 tcu_owner_vma->vm_end - tcu_owner_vma->vm_start);
+
+    tcu_owner = 0;
+    tcu_owner_mm = NULL;
+    tcu_owner_vma = NULL;
+}
+
+static inline void tcu_dev_map_current(struct tcu_device *tcu, struct vm_area_struct *vma,
+                                       struct m3_activity *act) {
+    tculog(LOG_MEM, tcu->dev, "mapping TCU for process %d\n", current->pid);
+
+    tcu_owner_vma = vma;
+    tcu_owner = current->pid;
+    tcu_owner_mm = current->mm;
 }
 
 static int ioctl_wait_msg(struct tcu_device *tcu) {
-    unsigned long flags;
+    struct m3_activity *act;
 
-    spin_lock_irqsave(&tcu->lock, flags);
+    // ensure we do not own the TCU
+    mutex_lock(&tcu->mmap_lock);
+    tcu_dev_unmap(tcu);
+    mutex_unlock(&tcu->mmap_lock);
 
-    ensure_current_activity(tcu);
+    spin_lock_irq(&tcu->lock);
 
-    while(!tcu_has_msgs(tcu)) {
-        BUG_ON(tcu->cur_act != NULL && tcu->cur_act->pid != current->pid);
-
-        tculog(LOG_ACT, tcu->dev, "waiting for new message\n");
-
-        struct m3_activity *own_act = tcu->cur_act;
-
-        // push invalid activity
+    // switch to idle if we are the current one to ensure that the TCU injects an interrupt when
+    // receiving a message for this activity.
+    if(tcu->cur_act && tcu->cur_act->pid == current->pid) {
+        act = tcu->cur_act;
         activity_switch(tcu, tcu->cur_act, NULL);
-
-        spin_unlock_irqrestore(&tcu->lock, flags);
-
-        wait_event_interruptible(own_act->wait_queue, true);
-
-        spin_lock_irqsave(&tcu->lock, flags);
-
-        // at this point we don't know who held the tcu before
-        ensure_current_activity(tcu);
-
-        tculog(LOG_ACT, tcu->dev, "woke up from waiting for new message\n");
     }
+    else
+        act = activity_from_pid(tcu, current->pid);
 
-    spin_unlock_irqrestore(&tcu->lock, flags);
+    tculog(LOG_ACT, tcu->dev, "waiting for new message (activity %#x)\n", act->id);
 
+    // now wait we are waked up by the TCU IRQ handler
+    // TODO this currently assumes that this activity is not made the current one while waiting.
+    // When a process has multiple threads, this does not necessarily hold.
+    // TODO we also need to take care not to delete this activity while waiting
+    wait_event_interruptible_lock_irq(act->wait_queue, (act->cur_act >> 16) != 0, tcu->lock);
+
+    tculog(LOG_ACT, tcu->dev, "waiting for new message wakeup (activity %#x, msgs %llu)\n", act->id,
+           (act->cur_act >> 16));
+
+    spin_unlock_irq(&tcu->lock);
     return 0;
 }
 
@@ -156,7 +176,6 @@ static int ioctl_reg_act(struct tcu_device *tcu, unsigned long arg) {
 
     activity_start(tcu, act, get_current()->pid);
     BUG_ON(tcu->cur_act == act);
-    activity_switch(tcu, tcu->cur_act, act);
 
     return 0;
 }
@@ -239,17 +258,6 @@ static long int tcu_ioctl(struct file *f, unsigned int cmd, unsigned long arg) {
     return res;
 }
 
-static struct vm_area_struct *vma_tcu_map = NULL;
-
-static inline void tcu_dev_unmap_current(void) {
-    if(vma_tcu_map == NULL)
-        return;
-
-    zap_vma_ptes(vma_tcu_map, vma_tcu_map->vm_start, vma_tcu_map->vm_end - vma_tcu_map->vm_start);
-
-    vma_tcu_map = NULL;
-}
-
 /*  - unmap tcu from the task having it before
  *  - switch to new activity in tcu
  *  - map tcu to current task
@@ -258,15 +266,15 @@ static int tcu_dev_mmap(struct file *file, struct vm_area_struct *vma) {
     int res, io = 0;
     unsigned long expected_prot;
     size_t expected_size, size = vma->vm_end - vma->vm_start;
-    unsigned long pfn, flags;
+    unsigned long pfn;
     int ty = vma->vm_pgoff;
     struct m3_activity *act;
 
-    spin_lock_irqsave(&tcu->lock, flags);
+    mutex_lock(&tcu->mmap_lock);
 
     act = activity_from_pid(tcu, get_current()->pid);
     if(act == NULL) {
-        spin_unlock_irqrestore(&tcu->lock, flags);
+        mutex_unlock(&tcu->mmap_lock);
         return -EINVAL;
     }
 
@@ -297,7 +305,7 @@ static int tcu_dev_mmap(struct file *file, struct vm_area_struct *vma) {
             break;
         case MemType_Custom:
             if(!act->custom_len) {
-                spin_unlock_irqrestore(&tcu->lock, flags);
+                mutex_unlock(&tcu->mmap_lock);
                 return -EINVAL;
             }
             pfn = act->custom_phys >> PAGE_SHIFT;
@@ -307,31 +315,36 @@ static int tcu_dev_mmap(struct file *file, struct vm_area_struct *vma) {
             break;
         default:
             tculog(LOG_ERR, tcu->dev, "mmap invalid type: %d\n", ty);
-            spin_unlock_irqrestore(&tcu->lock, flags);
+            mutex_unlock(&tcu->mmap_lock);
             return -EINVAL;
     }
 
     if(ty == MemType_TCU) {
-        tcu_dev_unmap_current();
-
-        ensure_current_activity(tcu);
+        tcu_dev_unmap(tcu);
+        // tell the TCU about the current activity
+        spin_lock_irq(&tcu->lock);
+        if(!tcu->cur_act || !tcu->cur_act->pid || tcu->cur_act->pid != current->pid)
+            activity_switch(tcu, tcu->cur_act, act);
+        spin_unlock_irq(&tcu->lock);
+        // map the TCU
+        tcu_dev_map_current(tcu, vma, act);
     }
-
-    spin_unlock_irqrestore(&tcu->lock, flags);
 
     // check if the size and protection is as expected
     if(size != expected_size) {
         tculog(LOG_ERR, tcu->dev, "mmap unexpected size: %zu vs. %zu\n", size, expected_size);
+        mutex_unlock(&tcu->mmap_lock);
         return -EINVAL;
     }
     if((vma->vm_flags & (PROT_READ | PROT_WRITE)) != expected_prot) {
         tculog(LOG_ERR, tcu->dev, "mmap unexpected protection: %#lx vs. %#lx\n",
                vma->vm_flags & (PROT_READ | PROT_WRITE), expected_prot);
+        mutex_unlock(&tcu->mmap_lock);
         return -EINVAL;
     }
 
-    tculog(LOG_MEM, tcu->dev, "mmap %#lx to %#lx (%zu pages)\n", vma->vm_start, pfn << PAGE_SHIFT,
-           expected_size / PAGE_SIZE);
+    tculog(LOG_MEM, tcu->dev, "mmap %#lx to %#lx (%zu pages) for %d\n", vma->vm_start,
+           pfn << PAGE_SHIFT, expected_size / PAGE_SIZE, get_current()->pid);
 
     if(io) {
         // Remap-pfn-range will mark the range VM_IO
@@ -341,14 +354,11 @@ static int tcu_dev_mmap(struct file *file, struct vm_area_struct *vma) {
         res = remap_pfn_range(vma, vma->vm_start, pfn, size, vma->vm_page_prot);
     }
 
+    mutex_unlock(&tcu->mmap_lock);
+
     if(res) {
         tculog(LOG_ERR, tcu->dev, "mmap - remap_pfn_range failed\n");
         return -EAGAIN;
-    }
-
-    if(ty == MemType_TCU) {
-        BUG_ON(vma_tcu_map != NULL);
-        vma_tcu_map = vma;
     }
 
     return 0;
@@ -536,6 +546,7 @@ static int tcu_probe(struct platform_device *pdev) {
     tcu->cur_act = NULL;
     tcu->cur_act_id = INVAL_AID;
     spin_lock_init(&tcu->lock);
+    mutex_init(&tcu->mmap_lock);
 
     // map the environment to know the platform we're running on (some macros depend on it)
     m3_env = (EnvData *)memremap(ENV_START, PAGE_SIZE, MEMREMAP_WB);
